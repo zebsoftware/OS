@@ -53,3 +53,19 @@ def test_recommendation():
 def test_self_protected():
     with pytest.raises(PermissionError):
         eligible(os.getpid(), 0)
+
+def test_multihorizon_forecast():
+    rows = make_rows()
+    x, y, baseline, idx = dataset(rows)
+    assert y.shape[1] == 24
+    assert y[0,0] == rows[idx[0]+1]["cpu"]
+    assert y[0,-1] == rows[idx[0]+12]["ram"]
+    model = train(rows)
+    forecast = model.predict(rows)
+    assert forecast["seconds"] == list(range(5, 61, 5))
+    for key in ("cpu", "ram"):
+        assert len(forecast[key+"_curve"]) == 12
+        assert all(0 <= p <= 100 for p in forecast[key+"_curve"])
+        assert forecast[key+"_curve"][-1] == forecast[key]
+    rows[-1]["ts"] += 100
+    assert model.predict(rows) is None
