@@ -18,7 +18,7 @@ python -m lirms
 Run without sudo. The app only controls eligible processes owned by the current user. Confirm every process action. Some sensors may be unavailable depending on hardware.
 
 ## Machine learning
-Live snapshots are stored locally every five seconds. Collect at least 150 continuous samples (around 12.5 minutes; more diverse data is better). On the Intelligence tab, click Train models. Random Forest forecasts CPU/RAM about 60 seconds ahead; Isolation Forest identifies unusual system-level observations, not malware. The model is in memory and can be retrained from local history. The chronological evaluation reports mean absolute error and a persistence baseline; no accuracy is promised. Alerts are advisory, never automatic process termination.
+Live snapshots are stored locally every five seconds. Collect at least 150 continuous samples (around 12.5 minutes; more diverse data is better). Learning starts automatically in a background worker when sufficient usable history is available. Random Forest forecasts CPU/RAM at five-second steps through the next 60 seconds; Isolation Forest identifies unusual system-level observations, not malware. Models are held in memory, rebuilt automatically after restart using stored history, and refreshed after 300 additional readings. No training button is required. The chronological evaluation reports mean absolute error and a persistence baseline; no accuracy is promised. Alerts are advisory, never automatic process termination.
 
 ## Tests
 ```bash
