@@ -1,0 +1,39 @@
+name: Ubuntu tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      QT_QPA_PLATFORM: offscreen
+      XDG_DATA_HOME: ${{ runner.temp }}/lirms-test-data
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y libgl1 libegl1 libxkbcommon-x11-0 libxcb-cursor0
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q lirms tests
+      - run: python -m pytest -q
+      - name: Headless desktop smoke test
+        run: |
+          python - <<'PY'
+          from PySide6.QtCore import QTimer
+          from PySide6.QtWidgets import QApplication
+          from lirms.gui import MainWindow
+          app = QApplication([])
+          window = MainWindow()
+          assert window.snapshot is not None
+          assert window.tabs.count() == 4
+          window.show()
+          QTimer.singleShot(500, window.close)
+          app.exec()
+          PY
