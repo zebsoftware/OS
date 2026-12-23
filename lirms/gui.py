@@ -23,6 +23,8 @@ class MainWindow(QMainWindow):
         self.history = deque(self.store.recent(360), maxlen=360)
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.future, self.models, self.snapshot = None, None, None
+        self.last_learning_count = None
+        self.learning_failed = False
         self.process_rows = []
         self.tabs = QTabWidget()
         shell = QWidget()
@@ -137,7 +139,7 @@ class MainWindow(QMainWindow):
         headline = QHBoxLayout()
         heading = QLabel("Resource timeline")
         heading.setStyleSheet("font-size:17px;font-weight:700;")
-        self.overview_forecast = QLabel("FORECAST  /  Not trained")
+        self.overview_forecast = QLabel("FORECAST  /  Collecting data")
         self.overview_forecast.setStyleSheet("color:#c4b5fd;font-weight:600;")
         headline.addWidget(heading)
         headline.addStretch()
@@ -194,7 +196,7 @@ class MainWindow(QMainWindow):
         else:
             self.cpu_future.setData([], [])
             self.ram_future.setData([], [])
-            self.overview_forecast.setText("FORECAST  /  Waiting for data" if self.models else "FORECAST  /  Train in Intelligence")
+            self.overview_forecast.setText("FORECAST  /  Preparing predictions" if self.future is not None else "FORECAST  /  Collecting continuous data")
         self.chart.getPlotItem().setRange(xRange=(-60,60), yRange=(0,100), padding=0, disableAutoRange=True)
 
     def process_page(self):
@@ -278,17 +280,15 @@ class MainWindow(QMainWindow):
         data_panel.setObjectName("panel")
         data_box = QVBoxLayout(data_panel)
         data_box.setContentsMargins(14, 12, 14, 12)
-        self.ml_info = QLabel("Collect at least 150 samples; train with normal and busy workloads.")
+        self.ml_info = QLabel("Learning automatically from local resource history.")
         self.ml_info.setWordWrap(True)
         data_box.addWidget(self.ml_info)
         self.training_progress = QProgressBar()
         self.training_progress.setRange(0, MIN_ROWS)
         self.training_progress.setTextVisible(False)
         data_box.addWidget(self.training_progress)
-        self.train_button = QPushButton("Train models from local history")
-        self.train_button.setEnabled(False)
-        self.train_button.clicked.connect(self.start_training)
-        data_box.addWidget(self.train_button)
+        self.learning_status = self.subtitle("Collecting system readings automatically. No action required.")
+        data_box.addWidget(self.learning_status)
         layout.addWidget(data_panel)
         grid = QGridLayout()
         self.ml_cards = {}
@@ -298,7 +298,7 @@ class MainWindow(QMainWindow):
             grid.addWidget(card,0,i)
             grid.setColumnStretch(i,1)
         layout.addLayout(grid)
-        self.forecast = self.subtitle("Forecast unavailable — train models first.")
+        self.forecast = self.subtitle("Predictions will appear automatically when enough data is available.")
         layout.addWidget(self.forecast)
         evaluation = QFrame()
         evaluation.setObjectName("panel")
@@ -307,7 +307,7 @@ class MainWindow(QMainWindow):
         title = QLabel("Forecast validation  /  60-second horizon")
         title.setStyleSheet("font-size:17px;font-weight:700;")
         eval_box.addWidget(title)
-        self.metrics = QLabel("No evaluation yet.")
+        self.metrics = QLabel("Evaluation will appear automatically.")
         self.metrics.setWordWrap(True)
         eval_box.addWidget(self.metrics)
         self.eval_table = QTableWidget(2,4)
@@ -318,7 +318,7 @@ class MainWindow(QMainWindow):
         self.eval_table.setMinimumHeight(110)
         self.eval_table.setMaximumHeight(135)
         for i, key in enumerate(("CPU","RAM")):
-            for j, val in enumerate((key,"—","—","Not trained")):
+            for j, val in enumerate((key,"—","—","Pending")):
                 self.eval_table.setItem(i,j,QTableWidgetItem(val))
         eval_box.addWidget(self.eval_table)
         eval_box.addWidget(self.subtitle("MAE = average absolute prediction error in percentage points. Baseline = current reading held constant. Lower is better."))
@@ -330,19 +330,26 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         self.tabs.addTab(w,"Intelligence")
 
-    def start_training(self):
-        if self.future is not None:
+    def maybe_learn(self, count):
+        # First fit at 150 samples, retry after 12 new samples if history
+        # is fragmented, and refresh successful models every 300 samples.
+        if self.future is not None or count < MIN_ROWS:
+            return
+        interval = 12 if self.learning_failed else 300
+        if self.last_learning_count is not None and count - self.last_learning_count < interval:
             return
         rows = self.store.recent()
-        self.train_button.setEnabled(False)
-        self.metrics.setText("Training Random Forest and Isolation Forest…")
-        self.future = self.executor.submit(train,rows)
+        self.last_learning_count = count
+        self.learning_status.setText("Updating predictions in the background…" if self.models else "Preparing first predictions in the background…")
+        self.future = self.executor.submit(train, rows)
 
     def check_training(self):
         if self.future is None or not self.future.done():
             return
         try:
             self.models = self.future.result()
+            self.learning_failed = False
+            self.learning_status.setText("Predictions active • automatically refreshed as new readings accumulate.")
             m = self.models.metrics
             self.metrics.setText(f"Chronological holdout: {m['training']} training / {m['test']} test windows")
             for i,key in enumerate(("cpu","ram")):
@@ -352,10 +359,13 @@ class MainWindow(QMainWindow):
                     self.eval_table.setItem(i,j,QTableWidgetItem(value))
             self.update_prediction()
         except Exception as exc:
-            self.metrics.setText(f"Training failed: {exc}")
+            self.learning_failed = True
+            self.learning_status.setText("Waiting for more usable history. Predictions will update automatically.")
+            if self.models is None:
+                self.metrics.setText("Evaluation pending: " + str(exc))
+            self.statusBar().showMessage(f"Background learning: {exc}", 5000)
         finally:
             self.future = None
-            self.train_button.setEnabled(self.store.count() >= MIN_ROWS)
 
     def history_page(self):
         w, layout = self.page("Local telemetry history")
@@ -400,9 +410,9 @@ class MainWindow(QMainWindow):
             count = self.store.count()
             self.count.setText(f"{count} samples stored locally. Displaying latest 30.\n{self.store.path}")
             self.training_progress.setValue(min(count, MIN_ROWS))
-            self.train_button.setEnabled(count >= MIN_ROWS and self.future is None)
             remaining = max(0, MIN_ROWS-count)
-            self.ml_info.setText(f"{count} local samples • {remaining} more needed" if remaining else f"{count} local samples • minimum met; continuous history required")
+            self.ml_info.setText(f"{count} local readings • {remaining} more needed for predictions" if remaining else f"{count} local readings • automatic learning enabled")
+            self.maybe_learn(count)
             self.live_badge.setText(f"●  LIVE   {datetime.fromtimestamp(s.ts).strftime('%H:%M:%S')}")
             rows = list(reversed(list(self.history)[-30:]))
             self.history_table.setRowCount(len(rows))
@@ -429,7 +439,7 @@ class MainWindow(QMainWindow):
         else:
             for value in self.ml_cards.values():
                 value.setText("—")
-            self.forecast.setText("Waiting for six consecutive samples." if self.models else "Forecast unavailable — train models first.")
+            self.forecast.setText("Waiting for six consecutive readings." if self.models else "Predictions appear automatically after sufficient continuous history.")
         messages = recommendations(self.snapshot,prediction)
         self.warning.setText("\n".join(messages))
         self.advice.setText("\n".join(messages))
