@@ -27,7 +27,8 @@ def dataset(rows):
         if not continuous(segment):
             continue
         x.append(feature(rows[i-LAG+1:i+1]))
-        y.append([rows[i+HORIZON]["cpu"], rows[i+HORIZON]["ram"]])
+        y.append([rows[i+step][key] for step in range(1, HORIZON+1)
+                  for key in ("cpu", "ram")])
         baseline.append([rows[i]["cpu"], rows[i]["ram"]])
         index.append(i)
     return np.array(x), np.array(y), np.array(baseline), np.array(index)
@@ -42,10 +43,13 @@ class Models:
         if len(rows) < LAG or not continuous(rows[-LAG:]):
             return None
         f = feature(rows[-LAG:]).reshape(1, -1)
-        cpu, ram = np.clip(self.regressor.predict(f)[0], 0, 100)
+        curve = np.clip(self.regressor.predict(f)[0], 0, 100).reshape(HORIZON, 2)
+        cpu, ram = curve[-1]
         abnormal = self.detector.predict(f)[0] == -1
         score = float(self.detector.decision_function(f)[0])
-        return dict(cpu=float(cpu), ram=float(ram), anomaly=bool(abnormal), score=score)
+        return dict(cpu=float(cpu), ram=float(ram), anomaly=bool(abnormal), score=score,
+                    seconds=list(range(5, HORIZON*5+1, 5)),
+                    cpu_curve=curve[:,0].tolist(), ram_curve=curve[:,1].tolist())
 
 def train(rows):
     if len(rows) < MIN_ROWS:
@@ -66,10 +70,10 @@ def train(rows):
     pred = model.predict(x[split:])
     metrics = {
         "training": len(train_idx), "test": len(idx)-split,
-        "cpu_mae": float(mean_absolute_error(y[split:,0], pred[:,0])),
-        "ram_mae": float(mean_absolute_error(y[split:,1], pred[:,1])),
-        "cpu_baseline": float(mean_absolute_error(y[split:,0], base[split:,0])),
-        "ram_baseline": float(mean_absolute_error(y[split:,1], base[split:,1])),
+        "cpu_mae": float(mean_absolute_error(y[split:,-2], pred[:,-2])),
+        "ram_mae": float(mean_absolute_error(y[split:,-1], pred[:,-1])),
+        "cpu_baseline": float(mean_absolute_error(y[split:,-2], base[split:,0])),
+        "ram_baseline": float(mean_absolute_error(y[split:,-1], base[split:,1])),
     }
     detector = IsolationForest(n_estimators=100, contamination=0.05, random_state=42, n_jobs=1)
     detector.fit(x[train_idx])
@@ -90,8 +94,8 @@ def recommendations(snapshot, prediction=None):
     if snapshot.battery is not None and snapshot.battery <= 20:
         messages.append("Battery is low; consider connecting power.")
     if prediction:
-        if prediction["cpu"] >= 85 or prediction["ram"] >= 85:
-            messages.append("ML forecasts high resource usage in about one minute.")
+        if max(prediction.get("cpu_curve", [prediction["cpu"]])) >= 85 or max(prediction.get("ram_curve", [prediction["ram"]])) >= 85:
+            messages.append("ML forecasts high resource usage within the next minute.")
         if prediction["anomaly"]:
             messages.append("ML detected an unusual system pattern; investigate before acting.")
     return messages or ["No configured resource warning at this time."]
